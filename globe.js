@@ -28,6 +28,9 @@ export const CONFIG = {
   sharpShadeFromZoom: 1.8,
   // No sharper than this many device pixels a point: past it the cost rises and the eye sees no more.
   mostPixelsPerPoint: 3,
+  // The land's pictures are read a level for each pixel (the app picks one level for the whole map, ReliefTexture.level).
+  // The lean is toward the sharper copy, as the app's own choice leans; the samples are the most taken along a slant.
+  reliefLodBias: -0.5, reliefSlantSamples: 8,
 };
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
@@ -204,16 +207,19 @@ in vec2 vDeg;
 in float vFront;
 uniform sampler2D uShade;
 uniform sampler2D uTint;
-uniform float uShadeLod;
-uniform float uTintLod;
+uniform float uLodBias;
 uniform float uNeutral;
 uniform float uAlpha;
 out vec4 o;
 void main() {
-  if (vFront < 0.0) discard;
+  // The pictures are read before any pixel is dropped. Each pixel takes the smaller copy that suits how fast the map
+  // crosses the screen there (faster toward the globe's edge than at its middle), and that is only known while the
+  // pixels beside it are still being worked out.
   vec2 uv = vec2(vDeg.x / 360.0 + 0.5, 0.5 - vDeg.y / 180.0);
-  float s = textureLod(uShade, uv, uShadeLod).r * 255.0 / uNeutral;
-  o = vec4(min(vec3(1.0), textureLod(uTint, uv, uTintLod).rgb * s), 1.0) * uAlpha;
+  float s = texture(uShade, uv, uLodBias).r * 255.0 / uNeutral;
+  vec3 tint = texture(uTint, uv, uLodBias).rgb;
+  if (vFront < 0.0) discard;
+  o = vec4(min(vec3(1.0), tint * s), 1.0) * uAlpha;
 }`;
 
 const COVER_VS = `#version 300 es
@@ -438,7 +444,8 @@ export class Globe {
     this.raf = 0;
     this.land = [null, null, null];             // 1:110m, 1:50m, 1:10m
     this.landAsked = [false, false, false];
-    this.lakes = null; this.rivers = null;
+    this.lakes = null; this.rivers = null;        // waterLow.bin: the bigger ones, with fewer points
+    this.waterFine = null; this.waterFineAsked = false;   // water.bin: all of them, asked for only once the map is zoomed in
     this.textures = {};
     this.relief = null;
     this.jobs = new Map(); this.jobId = 0;
@@ -495,7 +502,11 @@ export class Globe {
   finishTexture() {
     const gl = this.gl;
     gl.generateMipmap(gl.TEXTURE_2D);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_NEAREST);
+    // Between two of a picture's smaller copies the two are blended, so nothing steps as the map is zoomed; and where
+    // the map is seen on a slant, at the globe's edge, it stays sharp along the edge and smooth across it.
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    if (this.slant === undefined) this.slant = gl.getExtension('EXT_texture_filter_anisotropic');
+    if (this.slant) gl.texParameterf(gl.TEXTURE_2D, this.slant.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(CONFIG.reliefSlantSamples, gl.getParameter(this.slant.MAX_TEXTURE_MAX_ANISOTROPY_EXT)));
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);        // left and right edges meet at the date line
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE); // top and bottom stop at the poles
@@ -557,6 +568,17 @@ export class Globe {
       this.rivers = new Shapes(this.gl, out.rivers, { fill: false });
       this.invalidate();
     } catch (error) { console.warn('Lakes and rivers did not load:', error); }
+  }
+
+  // Asked for only after the finest outlines are in, which the map needs more.
+  async loadFineWater() {
+    if (this.waterFineAsked || !this.land[2]) return;
+    this.waterFineAsked = true;
+    try {
+      const out = await this.ask(this.dataURL + 'water.bin', 'water');
+      this.waterFine = { lakes: new Shapes(this.gl, out.lakes, { fill: true }), rivers: new Shapes(this.gl, out.rivers, { fill: false }) };
+      this.invalidate();
+    } catch (error) { this.waterFineAsked = false; console.warn('The smaller lakes and rivers did not load:', error); }
   }
 
   // MARK: Layout (GlobeModel)
@@ -958,7 +980,7 @@ export class Globe {
 
     // Outlines: coarse while moving zoomed out, the finest when still and close (GlobeModel.frame).
     let level = this.isMoving ? (zoom < CONFIG.lodMovingMediumZoom ? 0 : zoom < CONFIG.lodMovingFineZoom ? 1 : 2) : (zoom < CONFIG.lodStillFineZoom ? 1 : 2);
-    if (zoom >= CONFIG.lodStillFineZoom * 0.7) this.loadLand(2);
+    if (zoom >= CONFIG.lodStillFineZoom * 0.7) { this.loadLand(2); this.loadFineWater(); }
     if (zoom >= CONFIG.sharpShadeFromZoom) this.loadSharpShade();
     while (level > 0 && !this.land[level]) level--;
     const land = this.land[level] || this.land.find(Boolean);
@@ -1011,8 +1033,7 @@ export class Globe {
       gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.textures.shade);
       gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, this.textures.tint);
       gl.uniform1i(P.land.u.uShade, 0); gl.uniform1i(P.land.u.uTint, 1);
-      gl.uniform1f(P.land.u.uShadeLod, Globe.lod(radiansPerPixel, this.shadeWidth));
-      gl.uniform1f(P.land.u.uTintLod, Globe.lod(radiansPerPixel, this.relief.tintWidth));
+      gl.uniform1f(P.land.u.uLodBias, CONFIG.reliefLodBias);
       gl.uniform1f(P.land.u.uNeutral, this.relief.neutral);
       gl.uniform1f(P.land.u.uAlpha, 1 - shown);
       gl.bindVertexArray(this.grid.vao);
@@ -1021,9 +1042,12 @@ export class Globe {
 
     // Lakes: drawn water, which gives way to the real lakes as the imagery comes in.
     const doublings = Math.log2(Math.max(1, zoom));
-    if (this.lakes && shown < 1) {
+    // The bigger lakes and rivers zoomed out, all of them close in (GlobeModel.frame).
+    const fine = zoom >= CONFIG.lodStillFineZoom && this.waterFine;
+    const lakes = fine ? this.waterFine.lakes : this.lakes, rivers = fine ? this.waterFine.rivers : this.rivers;
+    if (lakes && shown < 1) {
       gl.clear(gl.STENCIL_BUFFER_BIT);
-      stencilFill(this.lakes, Math.floor(CONFIG.lakeBaseRank + CONFIG.waterRanksPerZoomDoubling * doublings));
+      stencilFill(lakes, Math.floor(CONFIG.lakeBaseRank + CONFIG.waterRanksPerZoomDoubling * doublings));
       gl.stencilFunc(gl.NOTEQUAL, 0, 0xFF);
       gl.useProgram(P.cover.p);
       const a = 1 - shown, c = rgb(CONFIG.mapWater);
@@ -1041,11 +1065,11 @@ export class Globe {
       this.twice(P.line, g, shapes, () => shapes.drawLines(rank, fromRank));
     };
 
-    if (this.showsRivers && this.rivers && shown < 1) {
-      this.rivers.select(g.out, extent.angle);
+    if (this.showsRivers && rivers && shown < 1) {
+      rivers.select(g.out, extent.angle);
       const rank = Math.floor(CONFIG.riverBaseRank + CONFIG.waterRanksPerZoomDoubling * doublings);
-      if (rank > CONFIG.majorRiverRank) stroke(this.rivers, CONFIG.minorRiverWidth, rgb(CONFIG.mapWater), 1 - shown, rank, CONFIG.majorRiverRank);
-      stroke(this.rivers, CONFIG.majorRiverWidth, rgb(CONFIG.mapWater), 1 - shown, Math.min(rank, CONFIG.majorRiverRank));
+      if (rank > CONFIG.majorRiverRank) stroke(rivers, CONFIG.minorRiverWidth, rgb(CONFIG.mapWater), 1 - shown, rank, CONFIG.majorRiverRank);
+      stroke(rivers, CONFIG.majorRiverWidth, rgb(CONFIG.mapWater), 1 - shown, Math.min(rank, CONFIG.majorRiverRank));
     }
 
     // Borders: thin ink, a little heavier close in; over the imagery a paper line goes under the ink.

@@ -17,6 +17,7 @@ const canHaveApp = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.pl
 // Numbers from GameConfig.swift and PlayOverlay.swift that only this file needs.
 const LOOK = {
   pinGrabRadiusPoints: 30, guessPinPoints: 46, revealPinPoints: 30,
+  doubleTapSeconds: 0.3,
   revealClearTop: 64,            // the top bar's foot; the app's 104 also clears the phone's status bar
   revealLineSeconds: 0.5,        // Motion.revealLine
   lineSteps: 64,
@@ -253,10 +254,20 @@ function paintAnswer(g) {
 
 // MARK: Guessing
 
+// A tap places the pin. A second tap in the same spot within a moment zooms in there (TodayFlow.tap).
+let lastTap = null;
 function tapped(point) {
   if (phase !== 'guess') return;
   const at = globe.unproject(point.x, point.y);
-  if (at) setPin(at);
+  if (!at) return;
+  const now = performance.now();
+  if (lastTap && (now - lastTap.time) / 1000 < LOOK.doubleTapSeconds && Math.hypot(point.x - lastTap.x, point.y - lastTap.y) < LOOK.pinGrabRadiusPoints) {
+    lastTap = null;
+    globe.fly({ lon: at.lon, lat: at.lat, zoom: globe.camera.zoom * CONFIG.globeDoubleTapZoomFactor }, { duration: reduceMotion() ? 0 : CONFIG.durationSlow });
+    return;
+  }
+  lastTap = { x: point.x, y: point.y, time: now };
+  setPin(at);
 }
 
 function setPin(at) {
@@ -284,7 +295,7 @@ function dragPin(stage, point) {
 
 function showPlace(i, first) {
   const next = round.places[i];
-  index = i; phase = 'guess'; pin = null; shown = null; dragging = null;
+  index = i; phase = 'guess'; pin = null; shown = null; dragging = null; lastTap = null;
   $('q-label').textContent = `Place ${i + 1} of ${rules.RULES.places} · City`;
   $('q-name').textContent = next.name;
   $('q-country').textContent = next.country;

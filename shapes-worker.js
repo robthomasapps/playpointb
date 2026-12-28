@@ -12,7 +12,8 @@ const TABLE_WIDTH = 512;          // the ring table is a picture this wide, two 
 self.onmessage = async (event) => {
   const { id, url, kind } = event.data;
   try {
-    const response = await fetch(url);
+    // Lakes and rivers are decoration: they wait their turn behind the outlines, the relief and Apple's imagery.
+    const response = await fetch(url, kind === 'water' ? { priority: 'low' } : undefined);
     if (!response.ok) throw new Error(`${url}: ${response.status}`);
     const buffer = unpack(await response.arrayBuffer());
     const out = kind === 'water' ? water(buffer) : countries(buffer);

@@ -1,5 +1,6 @@
 // Fingers on the globe: the web's GlobeTouchLayer (PointB/Globe/GlobeView.swift). One finger turns the globe or drags
-// the pin, two zoom about the spot between them, a tap is passed on, and a mouse wheel or trackpad zooms about the pointer.
+// the pin, two zoom about the spot between them, a tap is passed on (the page makes two quick ones a zoom), and a mouse
+// wheel or trackpad zooms about the pointer.
 
 const TAP_SLOP = 8;              // points a finger may wander and still be a tap
 const TAP_SECONDS = 0.6;
@@ -27,8 +28,7 @@ export function attachTouch(layer, globe, { onTap, pinGrab, onPinDrag, onHandle 
     if (fingers.size === 1) {
       down = { ...p, time: performance.now() };
       last = p; trail = [{ ...p, time: performance.now() }];
-      if (pinGrab && pinGrab(p)) { mode = 'pin'; if (onPinDrag) { onPinDrag('began', p); onPinDrag('moved', p); } }
-      else mode = 'wait';
+      mode = 'wait';
     } else if (fingers.size === 2) {
       if (mode === 'pin' && onPinDrag) onPinDrag('ended', p);
       if (mode !== 'pan' && mode !== 'pinch') { globe.beginTouch(); if (onHandle) onHandle(); }
@@ -52,6 +52,9 @@ export function attachTouch(layer, globe, { onTap, pinGrab, onPinDrag, onHandle 
       return;
     }
     if (mode === 'wait' && Math.hypot(p.x - down.x, p.y - down.y) > TAP_SLOP) {
+      // As in the app, a drag begins a few points in, and where the finger first landed says what it moves. A finger
+      // that comes down on the pin and lifts again is a tap like any other (the second of a double tap lands there).
+      if (pinGrab && pinGrab(down)) { mode = 'pin'; if (onPinDrag) { onPinDrag('began', down); onPinDrag('moved', p); } return; }
       mode = 'pan'; last = p;
       globe.beginTouch();
       if (onHandle) onHandle();
