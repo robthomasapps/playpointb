@@ -31,10 +31,18 @@ export const CONFIG = {
   // The land's pictures are read a level for each pixel (the app picks one level for the whole map, ReliefTexture.level).
   // The lean is toward the sharper copy, as the app's own choice leans; the samples are the most taken along a slant.
   reliefLodBias: -0.5, reliefSlantSamples: 8,
+  // A look at the place itself on the reveal (Rob, 28 December 2026). The app stops at globeMaxZoom, where a phone's
+  // screen is about 230 km across. Here the reveal's map may go further in, down to closeUpNearestKm across, and its
+  // button flies to closeUpKm across. The outlines are true to about a kilometre, so they fade out on the way down.
+  closeUpKm: 14, closeUpNearestKm: 3, closeUpSecondsADoubling: 0.4, closeUpShortest: 1.6, closeUpLongest: 3.6, closeUpBackSeconds: 1.5,
+  outlinesFadeFromZoom: 64, outlinesGoneByZoom: 180,
 };
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
-const eased = (t) => { const c = clamp(t, 0, 1); return c * c * (3 - 2 * c); };
+export const eased = (t) => { const c = clamp(t, 0, 1); return c * c * (3 - 2 * c); };
+// A fall that starts briskly and takes its time arriving: the last doublings of a long zoom in are the slow ones, so the
+// pictures for them have time to come.
+export const settle = (t) => { const c = Math.min(1, Math.max(0, t)); return 1 - (1 - Math.pow(c, 1.3)) ** 2; };
 const wrapPi = (a) => a - TAU * Math.floor(a / TAU + 0.5);
 const mercator = (lat) => Math.log(Math.tan(Math.PI / 4 + lat / 2));
 const unmercator = (m) => 2 * Math.atan(Math.exp(m)) - Math.PI / 2;
@@ -434,6 +442,7 @@ export class Globe {
     this.imageryFade = 0;                       // 0 to 1 as that imagery comes in
     this.onFrame = null;                        // called after each drawing, to place what sits on the map
     this.onSettle = null;                       // called when the map comes to rest
+    this.maxZoom = CONFIG.globeMaxZoom;         // as far in as fingers may take it; the reveal raises it for the close look
     this.shown = 0;                             // how much of the imagery shows through, 0 to 1
     this.flat = 0;
 
@@ -595,9 +604,9 @@ export class Globe {
   get radius() { return this.baseRadius * this.camera.zoom; }
   get centre() { return { x: this.size.width / 2 + this.offset.x, y: this.size.height / 2 + this.offset.y }; }
 
-  static clamped(c) {
+  static clamped(c, maxZoom = CONFIG.globeMaxZoom) {
     let lon = ((c.lon + 540) % 360 + 360) % 360 - 180;
-    return { lon, lat: clamp(c.lat, -CONFIG.globeMaxLatitude, CONFIG.globeMaxLatitude), zoom: clamp(c.zoom, CONFIG.globeMinZoom, CONFIG.globeMaxZoom) };
+    return { lon, lat: clamp(c.lat, -CONFIG.globeMaxLatitude, CONFIG.globeMaxLatitude), zoom: clamp(c.zoom, CONFIG.globeMinZoom, maxZoom) };
   }
 
   // Everything a frame is worked out from: one camera, one size.
@@ -673,7 +682,7 @@ export class Globe {
     const c = { ...this.camera };
     c.lon -= dx * degPerPoint / Math.max(0.35, Math.cos(c.lat * RAD));
     c.lat += dy * degPerPoint;
-    this.camera = Globe.clamped(c);
+    this.camera = Globe.clamped(c, Infinity);   // turning never changes the zoom; pinch, the buttons and fly hold it to its limit
     this.invalidate();
   }
 
@@ -689,7 +698,7 @@ export class Globe {
   // Zooms about a point of the screen: the place under it stays under it.
   pinch(scale, x, y) {
     const anchor = x === undefined ? null : this.unproject(x, y);
-    this.camera = Globe.clamped({ ...this.camera, zoom: this.camera.zoom * scale });
+    this.camera = Globe.clamped({ ...this.camera, zoom: this.camera.zoom * scale }, this.maxZoom);
     if (anchor) {
       for (let i = 0; i < 5; i++) {
         const now = this.project(anchor.lon, anchor.lat);
@@ -703,15 +712,23 @@ export class Globe {
 
   zoomBy(factor, reduceMotion = false) { this.fly({ ...this.camera, zoom: this.camera.zoom * factor }, { duration: reduceMotion ? 0 : CONFIG.durationBase }); }
 
-  fly(target, { offset, duration = CONFIG.durationSlow } = {}) {
-    const to = Globe.clamped(target);
+  // `about`: a place that crosses the screen in a straight line, from where it is to where the new camera puts it,
+  // while the zoom changes around it. (On a long zoom a plain fly swings a place that is off-centre out of sight.)
+  fly(target, { offset, duration = CONFIG.durationSlow, about = null, curve = atlasCurve } = {}) {
+    const to = Globe.clamped(target, this.maxZoom);
     this.velocity = { x: 0, y: 0 };
     if (!(duration > 0)) {
       this.tween = null; this.camera = to; if (offset) this.offset = { ...offset };
       this.settleIfIdle(); this.invalidate();
       return;
     }
-    this.tween = { from: { ...this.camera }, to, fromOffset: { ...this.offset }, toOffset: offset ? { ...offset } : { ...this.offset }, start: performance.now() / 1000, duration };
+    const toOffset = offset ? { ...offset } : { ...this.offset };
+    let glide = null;
+    if (about) {
+      const from = this.project(about.lon, about.lat), end = this.project(about.lon, about.lat, this.geometry(to, toOffset));
+      if (from.visible && end.visible) glide = { place: { lon: about.lon, lat: about.lat }, from: { x: from.x, y: from.y }, to: { x: end.x, y: end.y } };
+    }
+    this.tween = { from: { ...this.camera }, to, fromOffset: { ...this.offset }, toOffset, start: performance.now() / 1000, duration, curve, glide };
     this.isMoving = true;
     this.invalidate();
   }
@@ -730,14 +747,28 @@ export class Globe {
     this.lastTick = now;
     const t = this.tween;
     if (t) {
-      const progress = (now - t.start) / t.duration, e = atlasCurve(progress);
-      let dLon = t.to.lon - t.from.lon;
-      if (dLon > 180) dLon -= 360; else if (dLon < -180) dLon += 360;
-      this.camera = Globe.clamped({ lon: t.from.lon + dLon * e, lat: t.from.lat + (t.to.lat - t.from.lat) * e, zoom: t.from.zoom * Math.pow(t.to.zoom / t.from.zoom, e) });
+      const progress = (now - t.start) / t.duration, e = t.curve(progress);
+      const zoom = t.from.zoom * Math.pow(t.to.zoom / t.from.zoom, e);
       this.offset = { x: t.fromOffset.x + (t.toOffset.x - t.fromOffset.x) * e, y: t.fromOffset.y + (t.toOffset.y - t.fromOffset.y) * e };
+      if (t.glide) {
+        // The zoom first, then the map is turned until the place is where it should be by now.
+        this.camera = Globe.clamped({ ...this.camera, zoom }, Infinity);
+        const wantX = t.glide.from.x + (t.glide.to.x - t.glide.from.x) * e, wantY = t.glide.from.y + (t.glide.to.y - t.glide.from.y) * e;
+        for (let i = 0; i < 6; i++) {
+          const at = this.project(t.glide.place.lon, t.glide.place.lat);
+          const dx = wantX - at.x, dy = wantY - at.y;
+          if (!at.visible || Math.hypot(dx, dy) <= 0.02) break;
+          this.pan(dx, dy);
+        }
+      } else {
+        let dLon = t.to.lon - t.from.lon;
+        if (dLon > 180) dLon -= 360; else if (dLon < -180) dLon += 360;
+        // A fly is held to its limit where it ends, not on the way: it may start further in than fingers may now go.
+        this.camera = Globe.clamped({ lon: t.from.lon + dLon * e, lat: t.from.lat + (t.to.lat - t.from.lat) * e, zoom }, Infinity);
+      }
       if (progress >= 1) { this.tween = null; this.camera = t.to; this.offset = t.toOffset; }
     } else if (this.velocity.x !== 0 || this.velocity.y !== 0) {
-      this.camera = Globe.clamped({ ...this.camera, lon: this.camera.lon + this.velocity.x * dt, lat: this.camera.lat + this.velocity.y * dt });
+      this.camera = Globe.clamped({ ...this.camera, lon: this.camera.lon + this.velocity.x * dt, lat: this.camera.lat + this.velocity.y * dt }, Infinity);
       const decay = Math.exp(-dt / (CONFIG.globeMomentumSeconds / 4.5));
       this.velocity = { x: this.velocity.x * decay, y: this.velocity.y * decay };
       if (Math.hypot(this.velocity.x, this.velocity.y) < CONFIG.globeGlideStopDegreesPerSecond / this.camera.zoom) this.velocity = { x: 0, y: 0 };
@@ -994,6 +1025,11 @@ export class Globe {
     gl.clearColor(0, 0, 0, 0); gl.clearStencil(0);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
     gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    // Far in, over Apple's imagery, the outlines have faded out (they are true to about a kilometre) and the drawn map
+    // has given way to the picture: there is nothing left to draw.
+    const outlines = 1 - eased(Math.log2(zoom / CONFIG.outlinesFadeFromZoom) / Math.log2(CONFIG.outlinesGoneByZoom / CONFIG.outlinesFadeFromZoom));
+    this.outlines = outlines;
+    if (shown >= 1 && outlines <= 0) { this.level = level; return; }
     const P = this.programs;
 
     const stencilFill = (shapes, rank) => {
@@ -1077,8 +1113,8 @@ export class Globe {
       const close = clamp((zoom - CONFIG.borderHeavierFromZoom) / (CONFIG.borderHeaviestByZoom - CONFIG.borderHeavierFromZoom), 0, 1);
       const width = CONFIG.reliefBorderWidth + (CONFIG.borderWidthZoomed - CONFIG.reliefBorderWidth) * close;
       const opacity = CONFIG.reliefBorderOpacity + (CONFIG.borderOpacityZoomed - CONFIG.reliefBorderOpacity) * close;
-      if (shown > 0) stroke(land, width + CONFIG.satelliteBorderHaloExtraWidth, rgb(CONFIG.card), CONFIG.satelliteBorderHaloOpacity * shown);
-      stroke(land, width, rgb(CONFIG.ink), opacity);
+      if (shown > 0 && outlines > 0) stroke(land, width + CONFIG.satelliteBorderHaloExtraWidth, rgb(CONFIG.card), CONFIG.satelliteBorderHaloOpacity * shown * outlines);
+      if (outlines > 0) stroke(land, width, rgb(CONFIG.ink), opacity * outlines);
     }
 
     // The globe's edge.

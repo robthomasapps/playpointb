@@ -11,6 +11,7 @@
 
 const TAU = Math.PI * 2;
 const SCRIPT = 'https://cdn.apple-mapkit.com/mk/5.x.x/mapkit.core.js';
+const TILE = /apple-mapkit\.com\/tile/;   // one of the map's own pictures, by its address
 
 export class Satellite {
   // `host` is an empty element under the globe's canvas, the same size as the globe's container.
@@ -19,6 +20,8 @@ export class Satellite {
     this.state = 'idle';                 // idle, loading, ready, failed
     this.padding = { top: 0, right: 0, bottom: 0, left: 0 };
     this.map = null; this.last = ''; this.showing = false;
+    this.tiles = 0; this.counts = false;  // the map's pictures that have arrived, where the browser will say
+    this.held = null; this.turn = 0; this.scouted = ''; this.dimmed = false;
     host.style.visibility = 'hidden';
   }
 
@@ -50,6 +53,15 @@ export class Satellite {
       isRotationEnabled: false, isScrollEnabled: false, isZoomEnabled: false,
       padding: new mapkit.Padding(P.top, P.right, P.bottom, P.left),
     });
+    // The browser's own record of what the page has fetched says when the map's pictures arrive. Nothing of the map
+    // itself is read. Where a browser keeps no such record, the imagery comes in on the clock as before.
+    try {
+      new PerformanceObserver((list) => {
+        for (const entry of list.getEntries()) if (TILE.test(entry.name)) this.tiles++;
+        this.release();
+      }).observe({ type: 'resource', buffered: true });
+      this.counts = true;
+    } catch { this.counts = false; }
     this.state = 'ready';
     this.globe.flatReady = true;
     this.globe.invalidate();
@@ -90,20 +102,76 @@ export class Satellite {
     x -= Math.floor(x);
     const y = 0.5 - g.m0 / TAU - (g.cy - P.top) / world;
     const w = (g.W - P.left - P.right) / world, h = (g.H - P.top - P.bottom) / world;
+    if (!(w > 0 && h > 0)) return;                           // the page's own controls cover it all, or it is out of sight
     const key = [x, y, w, h].join();
     if (key !== this.last) {
       this.last = key;
       this.map.visibleMapRect = new window.mapkit.MapRect(x, y, w, h);
     }
-    if (!this.fading && this.globe.imageryFade < 1) this.fadeIn();
+    if (this.held) this.release();
+    else if (!this.fading && this.globe.imageryFade < 1) this.fadeIn(700);
   }
 
-  // The imagery comes in over a moment, a little after the map is first put in place, so its first pictures have arrived.
-  fadeIn() {
-    this.fading = true;
-    const start = performance.now() + 700, length = 350;
+  // Points the map, while it is out of sight, at a place the globe is about to fly in on, and keeps the imagery back
+  // until its first pictures for that place have come: a flight from the whole globe would otherwise arrive over the
+  // map's empty grid. The second time for a place nothing is kept back, since its pictures are already here.
+  scout(lon, lat, zoom) {
+    if (this.state !== 'ready' || this.showing) return;
+    const P = this.padding, size = this.globe.size, phi = lat * Math.PI / 180;
+    const world = TAU * this.globe.baseRadius * zoom * Math.cos(phi);
+    const w = (size.width - P.left - P.right) / world, h = (size.height - P.top - P.bottom) / world;
+    if (!(w > 0 && h > 0)) return;
+    let x = (lon * Math.PI / 180 + Math.PI) / TAU - w / 2;
+    x -= Math.floor(x);
+    const y = 0.5 - Math.log(Math.tan(Math.PI / 4 + phi / 2)) / TAU - h / 2;
+    this.map.visibleMapRect = new window.mapkit.MapRect(x, y, w, h);
+    this.last = '';
+    const key = [lon, lat, zoom].join();
+    if (!this.counts || key === this.scouted) return;
+    this.scouted = key;
+    this.turn++; this.fading = true;
+    this.globe.imageryFade = 0;
+    this.held = { from: this.tiles, until: performance.now() + 2500 };
+    this.globe.invalidate();
+  }
+
+  // Lets the imagery in once a few of the pictures asked for have come, or after a wait no flight should outlast.
+  release() {
+    if (!this.held) return;
+    if (this.tiles - this.held.from < 3 && performance.now() < this.held.until) return;
+    this.held = null;
+    this.fadeIn(80);
+  }
+
+  // Takes the imagery away over a moment, leaving the globe's own map: for a flight out, which Apple's map could only
+  // follow with its empty grid. `undim` brings it back once the flight is over.
+  dim() {
+    if (this.state !== 'ready') return;
+    this.held = null; this.dimmed = true; this.fading = true;
+    const turn = ++this.turn, from = this.globe.imageryFade, start = performance.now(), length = 220;
     const step = () => {
-      if (this.state !== 'ready') return;
+      if (this.state !== 'ready' || turn !== this.turn) return;
+      const t = Math.min(1, (performance.now() - start) / length);
+      this.globe.imageryFade = from * (1 - t * t * (3 - 2 * t));
+      this.globe.invalidate();
+      if (t < 1) requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+  }
+
+  undim() {
+    if (!this.dimmed) return;
+    this.dimmed = false;
+    if (this.state === 'ready') this.fadeIn(80);
+  }
+
+  // The imagery comes in over a moment, a little after the map is put in place, so its first pictures have arrived.
+  fadeIn(wait) {
+    this.fading = true;
+    const turn = ++this.turn;
+    const start = performance.now() + wait, length = 350;
+    const step = () => {
+      if (this.state !== 'ready' || turn !== this.turn) return;
       const t = Math.max(0, Math.min(1, (performance.now() - start) / length));
       this.globe.imageryFade = t * t * (3 - 2 * t);
       this.globe.invalidate();

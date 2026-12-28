@@ -1,7 +1,7 @@
 // The web round: today's five places on the app's globe, a score, and the way into the app.
 // The flow is the app's own (PointB/Today/TodayFlow.swift), cut down to the daily round: guess, reveal, next.
 
-import { Globe, CONFIG, grainLift } from './globe.js';
+import { Globe, CONFIG, grainLift, eased, settle } from './globe.js';
 import { attachTouch } from './touch.js';
 import { Satellite } from './satellite.js';
 import { SETTINGS, WORDS } from './config.js';
@@ -121,14 +121,14 @@ function startMap() {
     mapTrouble = 'This browser cannot draw the map. Try it in Safari or Chrome.';
     return;
   }
-  satellite = new Satellite(globe, $('apple'), { token: SETTINGS.mapTokens[location.hostname] });
+  satellite = new Satellite(globe, $('apple'), { token: SETTINGS.mapTokens[location.hostname], onChange: mapChanged });
   globe.onFrame = paint;
   attachTouch($('touch'), globe, { onTap: tapped, pinGrab: grabsPin, onPinDrag: dragPin });
   globe.start().catch(() => {
     $('map-trouble').textContent = 'The map did not load. Check your connection, then reload the page.';
     $('map-trouble').hidden = false;
   });
-  new ResizeObserver(() => { if (phase === 'guess' || phase === 'reveal') { layoutMap(); if (phase === 'reveal') frameAnswer(0); } }).observe($('round'));
+  new ResizeObserver(() => { if (phase === 'guess' || phase === 'reveal') { layoutMap(); if (phase === 'reveal') { setReach(); if (closeUp) flyCloser(false); else frameAnswer(0); } } }).observe($('round'));
 }
 
 // Apple's logo and its Legal link sit at the foot of the imagery. The map is told how much of its foot the page's
@@ -138,6 +138,7 @@ function layoutMap() {
   const height = $('round').clientHeight;
   const cover = phase === 'reveal' ? $('sheet').offsetHeight : height - $('foot').offsetTop + 4;
   satellite.setPadding({ bottom: Math.max(0, Math.round(cover)) });
+  if (phase === 'reveal') $('closer').style.bottom = `${Math.round($('sheet').offsetHeight + 12)}px`;
 }
 
 function place(element, x, y) { element.style.transform = `translate(${x.toFixed(1)}px,${y.toFixed(1)}px)`; }
@@ -304,7 +305,8 @@ function showPlace(i, first) {
   $('pts').textContent = rules.number(total());
   $('hint').textContent = WORDS.hintEmpty;
   $('confirm').disabled = true;
-  for (const id of ['sheet', 'answer', 'place-name', 'km-chip', 'pin']) $(id).hidden = true;
+  for (const id of ['sheet', 'answer', 'place-name', 'km-chip', 'pin', 'closer']) $(id).hidden = true;
+  endCloser();
   for (const id of ['qcard', 'zoom', 'foot']) $(id).hidden = false;
   $('line-under').setAttribute('d', ''); $('line-ink').setAttribute('d', '');
   $('pin').className = 'pin';
@@ -313,8 +315,13 @@ function showPlace(i, first) {
   globe.showsRivers = false;
   layoutMap();
   // Back out to the whole globe for each new place, as the app does (TodayFlow.next).
+  globe.maxZoom = CONFIG.globeMaxZoom;
   if (first) globe.jump({ ...CONFIG.home }, { x: 0, y: 0 });
-  else globe.fly({ lon: globe.camera.lon, lat: globe.camera.lat, zoom: CONFIG.globeMinZoom }, { offset: { x: 0, y: 0 }, duration: reduceMotion() ? 0 : CONFIG.durationSlow });
+  else {
+    // From a close look the way out is longer, and is given longer.
+    const seconds = CONFIG.durationSlow * Math.min(2.2, Math.max(1, Math.log2(globe.camera.zoom) / Math.log2(40)));
+    globe.fly({ lon: globe.camera.lon, lat: globe.camera.lat, zoom: CONFIG.globeMinZoom }, { offset: { x: 0, y: 0 }, duration: reduceMotion() ? 0 : seconds });
+  }
   paint();
 }
 
@@ -346,12 +353,16 @@ function showAnswer(truth, pick, info, moving) {
   $('next-t').textContent = index === rules.RULES.places - 1 ? 'See your score' : 'Next place';
   $('place-name').textContent = truth.name;
   for (const id of ['qcard', 'zoom', 'foot']) $(id).hidden = true;
+  endCloser();
   $('sheet').hidden = false;
   $('sheet').scrollTop = 0;
   $('pin').className = 'pin small';
   $('pin').innerHTML = starburst(LOOK.revealPinPoints, LOOK.tangerine, false);
   if (!globe) return;
   globe.showsRivers = true;
+  satellite.want();            // so Apple's imagery is ready if the close look is asked for
+  setReach();
+  showCloser();
   layoutMap();
   const seconds = moving && !reduceMotion() ? CONFIG.durationSlow : 0;
   frameAnswer(seconds);
@@ -359,13 +370,99 @@ function showAnswer(truth, pick, info, moving) {
 }
 
 // Frames the guess and the answer in the part of the screen the sheet leaves free (TodayFlow.frameReveal).
-function frameAnswer(seconds) {
+function frameAnswer(seconds, back = false) {
   if (!shown || !globe) return;
+  const clear = clearOfSheet();
+  const framing = globe.revealFraming(shown.pick, shown.place, clear);
+  // Back from the close look, the place glides out to where it was; the first framing is the app's plain fly.
+  globe.fly(framing.camera, back ? { offset: framing.offset, duration: seconds, about: shown.place, curve: eased } : { offset: framing.offset, duration: seconds });
+}
+
+// The part of the map the top bar and the answer sheet leave in the open.
+function clearOfSheet() {
   const width = globe.size.width, height = globe.size.height, sheet = $('sheet').offsetHeight;
   const top = Math.min(LOOK.revealClearTop, height * 0.2);
-  const clear = { x: 0, y: top, width, height: Math.max(height - sheet - top, height * 0.15) };
-  const framing = globe.revealFraming(shown.pick, shown.place, clear);
-  globe.fly(framing.camera, { offset: framing.offset, duration: seconds });
+  return { x: 0, y: top, width, height: Math.max(height - sheet - top, height * 0.15) };
+}
+
+// MARK: The place up close
+//
+// The web's own (Rob, 28 December 2026): from the answer, one tap flies in on the place itself in Apple's imagery, and
+// the same button comes back. Nothing waits on it: "Next place" stays where it was. The reveal's map may also be
+// pinched that far in by hand. It is offered only where Apple's imagery can be had.
+
+let closeUp = false;
+
+// The zoom at which the open part of the map is `km` across (a point of the flat map is 6371 / radius km at its middle).
+function zoomAcross(km) {
+  const clear = clearOfSheet();
+  return Math.min(clear.width, clear.height) * rules.RULES.earthRadiusKm / (globe.baseRadius * km);
+}
+
+// How far in fingers may go on the reveal.
+function setReach() {
+  if (globe) globe.maxZoom = Math.max(CONFIG.globeMaxZoom, globe.size.width * rules.RULES.earthRadiusKm / (globe.baseRadius * CONFIG.closeUpNearestKm));
+}
+
+function showCloser() {
+  const can = phase === 'reveal' && !!shown && !!satellite && !!satellite.token && satellite.state !== 'failed';
+  $('closer').hidden = !can;
+  $('closer').textContent = closeUp ? WORDS.closerBack : WORDS.closer;
+}
+
+// `moving` is false when the page only has to be put right again (a turned phone), true for the flight itself.
+function flyCloser(moving) {
+  const clear = clearOfSheet(), height = globe.size.height, zoom = zoomAcross(CONFIG.closeUpKm);
+  // The further there is to fall, the longer it takes: a time for each doubling, within limits.
+  const doublings = Math.abs(Math.log2(zoom / globe.camera.zoom));
+  const seconds = moving && !reduceMotion() ? Math.min(CONFIG.closeUpLongest, Math.max(CONFIG.closeUpShortest, doublings * CONFIG.closeUpSecondsADoubling)) : 0;
+  if (moving) satellite.scout(shown.place.lon, shown.place.lat, CONFIG.satelliteFromZoom);
+  globe.fly({ lon: shown.place.lon, lat: shown.place.lat, zoom },
+    { offset: { x: 0, y: clear.y + clear.height / 2 - height / 2 }, duration: seconds, about: shown.place, curve: settle });
+  return seconds;
+}
+
+let closerTimers = [];
+function clearCloserTimers() { closerTimers.forEach(clearTimeout); closerTimers = []; }
+
+function toggleCloser() {
+  if (phase !== 'reveal' || !shown || !globe) return;
+  closeUp = !closeUp;
+  clearCloserTimers();
+  $('sheet').classList.toggle('brief', closeUp);
+  showCloser();
+  layoutMap();
+  if (closeUp) {
+    $('over').classList.add('close-up');      // the guess, its line and its distance are far out of the picture
+    satellite.undim();
+    flyCloser(true);
+  } else {
+    // The way out is flown over the globe's own map, and the imagery comes back when it is over. The guess, its line
+    // and its distance come back once the map is nearly where it was: until then the guess is still under the sheet.
+    const seconds = reduceMotion() ? 0 : CONFIG.closeUpBackSeconds;
+    if (seconds > 0) satellite.dim();
+    frameAnswer(seconds, true);
+    closerTimers = [
+      setTimeout(() => $('over').classList.remove('close-up'), seconds * 1000 * 0.8),
+      setTimeout(() => satellite.undim(), seconds * 1000),
+    ];
+  }
+  paint();
+}
+
+// Out of the close look without a flight: the next place, or the score, is about to take the map.
+function endCloser() {
+  closeUp = false;
+  clearCloserTimers();
+  if (satellite) satellite.undim();
+  $('sheet').classList.remove('brief');
+  $('over').classList.remove('close-up');
+}
+
+// Apple's imagery came, or could not be had: without it there is nothing to see up close.
+function mapChanged() {
+  if (closeUp && satellite.state === 'failed') toggleCloser();
+  showCloser();
 }
 
 // The line draws from the pin to the place once the map has come to rest, the distance counting up with it.
@@ -420,6 +517,8 @@ function showCountdown() {
 
 function showResult() {
   phase = 'result';
+  endCloser();
+  $('closer').hidden = true;
   const sum = total(), bands = picks.map((pick) => rules.band(pick.points));
   $('result-eyebrow').textContent = `${round.number ? `No. ${round.number} · ` : ''}${rules.dateWords(round.date)} · Your round`;
   $('total').textContent = rules.number(sum);
@@ -489,6 +588,7 @@ function wire() {
   };
   $('confirm').addEventListener('click', confirm);
   $('next').addEventListener('click', next);
+  $('closer').addEventListener('click', toggleCloser);
   $('zin').addEventListener('click', () => globe && globe.zoomBy(CONFIG.globeButtonZoomFactor, reduceMotion()));
   $('zout').addEventListener('click', () => globe && globe.zoomBy(1 / CONFIG.globeButtonZoomFactor, reduceMotion()));
   $('share').addEventListener('click', openShare);

@@ -47,7 +47,7 @@ h1.pending{visibility:hidden}
 .body{max-width:352px;margin:12px 0 0;font-size:15px;line-height:1.42;color:var(--text-soft);overflow-wrap:anywhere}
 .button{margin-top:26px;width:100%;display:flex;align-items:center;justify-content:space-between;gap:8px;height:60px;padding:0 7px 0 24px;border:0;border-radius:30px;background:var(--mustard);color:var(--on-mustard);text-align:left;text-decoration:none;cursor:pointer;-webkit-tap-highlight-color:transparent}
 .button:active{transform:scale(.98)}
-.button:focus-visible,.open:focus-visible,.pill:focus-visible,.zoom button:focus-visible{outline:2px solid var(--ink);outline-offset:3px}
+.button:focus-visible,.open:focus-visible,.pill:focus-visible,.zoom button:focus-visible,.closer:focus-visible{outline:2px solid var(--ink);outline-offset:3px}
 .button .t{display:block;font:600 17px/1.2 "Jost",sans-serif}
 .button .s{display:block;margin-top:2px;font:400 12px/1.2 "Jost",sans-serif;color:rgba(23,36,33,.74)}
 .puck{flex:none;width:46px;height:46px;border-radius:50%;background:var(--on-mustard);display:grid;place-items:center}
@@ -152,7 +152,7 @@ h1.pending{visibility:hidden}
 
 .sheet{position:absolute;left:0;right:0;bottom:0;max-height:78%;overflow:auto;background:var(--paper);border-top:1.5px solid var(--ink);border-radius:28px 28px 0 0;padding:22px 20px calc(18px + var(--safe-bottom));animation:rise .28s cubic-bezier(.2,.9,.25,1)}
 @keyframes rise{from{transform:translateY(40%);opacity:0}}
-@media (prefers-reduced-motion:reduce){.sheet,.share{animation:none!important}.pin svg{transition:none}}
+@media (prefers-reduced-motion:reduce){.sheet,.share{animation:none!important}.pin svg,#line,.pin,.km-chip{transition:none}}
 .sheet>*{max-width:400px;margin-left:auto;margin-right:auto}
 .r-top{margin-top:8px;display:flex;align-items:flex-end;justify-content:space-between;gap:12px}
 .r-score{margin:0;display:flex;align-items:baseline;gap:10px}
@@ -168,6 +168,12 @@ h1.pending{visibility:hidden}
 .learn{margin-top:13px;padding:1px 0 2px 14px;border-left:3px solid var(--mustard)}
 .learn-line{margin:3px 0 0;font:500 15px/1.4 "Jost",sans-serif}
 .sheet .button{margin-top:18px}
+/* The place up close: the sheet steps down to its name and the way on, and the guess and its line step off the map. */
+.sheet.brief .r-top,.sheet.brief .where,.sheet.brief .learn{display:none}
+.closer{position:absolute;right:14px;bottom:0;height:40px;padding:0 16px;border-radius:20px;font:600 14px/37px "Jost",sans-serif;color:var(--ink);cursor:pointer;white-space:nowrap}
+.closer:active{transform:scale(.98)}
+#line,.pin,.km-chip{transition:opacity .28s cubic-bezier(.2,.9,.25,1)}
+#over.close-up #line,#over.close-up .pin,#over.close-up .km-chip{opacity:0}
 .map-trouble{position:absolute;left:20px;right:20px;top:38%;padding:20px;background:var(--card);border:1.5px solid var(--ink);border-radius:22px;font:500 15px/1.42 "Jost",sans-serif;text-align:center}
 
 /* ---------- Share ---------- */
@@ -188,4 +194,5 @@ h1.pending{visibility:hidden}
   main{padding-top:72px}
   .qcard,.foot{left:50%;right:auto;width:412px;margin-left:-206px}
   .sheet{left:50%;right:auto;width:480px;margin-left:-240px;border:1.5px solid var(--ink);border-bottom:0}
+  .closer{right:calc(50% - 240px)}
 }

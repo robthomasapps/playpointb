@@ -37,4 +37,7 @@ export const WORDS = {
   hintEmpty: 'Tap the map to drop your pin.',
   hintPinned: 'Drag the pin to adjust. Nothing counts until you confirm.',
   cardLine: 'Five places, a thousand points',
+  // The reveal's look at the place itself, and the way back from it.
+  closer: 'See it up close',
+  closerBack: 'Back to the answer',
 };
