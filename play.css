@@ -189,6 +189,8 @@ h1.pending{visibility:hidden}
 .share-actions{margin-top:18px;display:flex;align-items:center;gap:12px}
 .share-actions .pill{height:60px;border-radius:30px;padding:0 22px}
 .share-actions .button{margin-top:0;flex:1}
+/* A phone 320 points wide (a small iPhone with its display set to larger text): the button's two lines each keep to one. */
+@media (max-width:359px){.share-actions{gap:8px}.share-actions .pill{padding:0 16px}.share-actions .button{padding-left:18px}.share-actions .button .t{font-size:15px}.share-actions .button .s{font-size:11px}}
 
 @media (min-width:600px){
   main{padding-top:72px}

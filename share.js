@@ -8,8 +8,12 @@ import { number, dateWords, shareQuery } from './rules.js';
 // Palette.swift's day colours: the card is printed, so it does not follow the light.
 const INK = '#172421', CARD = '#FBF7F0', SAND = '#E7DCC7', BORDER = '#D8CBB3', MUTED = '#6A655B', SOFT = '#4C5250', TEAL = '#1D6B73';
 const BLOCK = ['#D9652B', '#F6BF36', '#6E7F2F'];   // tangerine, mustard, olive (bands 0, 1, 2)
-const SCALE = 3;                                   // the card is 360 points wide, drawn at three pixels a point
-const WIDTH = 360, HEIGHT = 153;
+// The card is 360 points wide, drawn at three pixels a point, and 16 wide to 10 high: the app's own least height for a
+// card (GameConfig.shareCardWidestRatio). Messages shows a picture whole only between 16:9 and 3:4 and trims anything
+// wider at both sides, which is how the card as it was first drawn (360 by 153) arrived with its logo and date cut.
+// As in the app, the parts keep their sizes and stand evenly further apart.
+export const CARD_SIZE = { width: 360, height: 225, scale: 3 };
+const SCALE = CARD_SIZE.scale, WIDTH = CARD_SIZE.width, HEIGHT = CARD_SIZE.height;
 
 let logo = null;
 function loadLogo() {
@@ -30,7 +34,7 @@ function rounded(ctx, x, y, w, h, r) {
   ctx.closePath();
 }
 
-// Draws the card for a finished round onto a canvas (1080 × 459).
+// Draws the card for a finished round onto a canvas (1080 × 675).
 export async function drawCard(canvas, { date, roundNumber, total, bands }) {
   await Promise.all([loadLogo(), document.fonts ? Promise.all([document.fonts.load('600 18px Jost'), document.fonts.load('400 13px Jost')]) : null]).catch(() => {});
   const picture = await loadLogo().catch(() => null);
@@ -47,15 +51,19 @@ export async function drawCard(canvas, { date, roundNumber, total, bands }) {
   rounded(ctx, edge / 2, edge / 2, WIDTH - edge, HEIGHT - edge, radius - edge / 2);
   ctx.strokeStyle = BORDER; ctx.lineWidth = edge; ctx.stroke();
 
-  const margin = 20, top = 22;
-  if (picture) ctx.drawImage(picture, margin, top, 32 * picture.naturalWidth / picture.naturalHeight, 32);
+  // ShareCardFrame's own measures: 22 above the logo, 20 under the last line, 6 under the logo's row, and what is
+  // left shared evenly above the score and above the line.
+  const margin = 20, top = 22, bottom = 20, header = 32, clearance = 6;
+  const scoreTall = 26, lineTall = 19;             // the 18-point score's line and the 13-point line, as the app sets them
+  const gap = (HEIGHT - top - header - clearance - scoreTall - lineTall - bottom) / 2;
+  if (picture) ctx.drawImage(picture, margin, top, header * picture.naturalWidth / picture.naturalHeight, header);
   ctx.textBaseline = 'middle';
   ctx.font = '400 13px Jost, sans-serif'; ctx.fillStyle = MUTED; ctx.textAlign = 'right';
   const corner = (roundNumber ? `No. ${roundNumber} · ` : '') + dateWords(date, true);
-  ctx.fillText(corner, WIDTH - margin, top + 16);
+  ctx.fillText(corner, WIDTH - margin, top + header / 2);
 
   // The score, then the five places as colours.
-  const row = top + 32 + 6 + 14 + 9;
+  const row = top + header + clearance + gap + scoreTall / 2;
   ctx.textAlign = 'left'; ctx.font = '700 18px Jost, sans-serif'; ctx.fillStyle = TEAL;
   const words = number(total);
   ctx.fillText(words, margin, row + 0.5);
@@ -63,7 +71,7 @@ export async function drawCard(canvas, { date, roundNumber, total, bands }) {
   for (const b of bands) { rounded(ctx, x, row - 9, 18, 18, 4); ctx.fillStyle = BLOCK[b] || BLOCK[0]; ctx.fill(); x += 22; }
 
   ctx.font = '400 13px Jost, sans-serif'; ctx.fillStyle = SOFT;
-  ctx.fillText(WORDS.cardLine, margin, row + 9 + 14 + 8);
+  ctx.fillText(WORDS.cardLine, margin, row + scoreTall / 2 + gap + lineTall / 2);
   return canvas;
 }
 
