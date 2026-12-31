@@ -1,6 +1,8 @@
 // "Share your score": the card as a picture, and the link that goes with it.
 // The card is the app's own share card (PointB/Today/ShareParts.swift, ShareCardFrame): a paper card whatever the
-// light, the logo, the round in the corner, then the score. It never names a place, so it never spoils the round.
+// light, the logo, the round in the corner, then the score. It never names a place, so it never spoils the round
+// (and the page does not say so: Rob, 30 December 2026, "If we dont show the places, we dont need to say we're not
+// showing it").
 
 import { SETTINGS, WORDS } from './config.js';
 import { number, dateWords, shareQuery } from './rules.js';
@@ -77,8 +79,31 @@ export async function drawCard(canvas, { date, roundNumber, total, bands }) {
 
 export function shareLink(score) { return SETTINGS.page + '?' + shareQuery(score); }
 
-function cardFile(canvas, date) {
-  return new Promise((done) => canvas.toBlob((blob) => done(blob ? new File([blob], `point-b-${date}.png`, { type: 'image/png' }) : null), 'image/png'));
+function cardBlob(canvas) { return new Promise((done) => canvas.toBlob(done, 'image/png')); }
+async function cardFile(canvas, date) {
+  const blob = await cardBlob(canvas);
+  return blob ? new File([blob], `point-b-${date}.png`, { type: 'image/png' }) : null;
+}
+
+// Whether this browser can put a picture on the clipboard at all.
+export function canCopyCard() { return !!(navigator.clipboard && navigator.clipboard.write && typeof ClipboardItem !== 'undefined'); }
+
+// The page's own Copy: the card and the link as TWO things on the clipboard, which is what a chat pastes as a
+// picture and a line under it. One thing holding both pastes into Messages as the picture alone (the app found the
+// same: ShareCard's copy). Safari takes two; Chrome, Edge and Firefox take only one and refuse this, and there the
+// link alone is copied, since the link is what brings the friend to the round.
+// Resolves 'copied' (card and link), 'link' (the link alone) or 'failed'.
+export async function copy(canvas, score) {
+  const link = shareLink(score);
+  try {
+    // The picture is handed over as a promise, so that the write itself starts inside the tap (Safari asks for that).
+    const picture = new ClipboardItem({ 'image/png': cardBlob(canvas).then((blob) => blob || Promise.reject(new Error('card'))) });
+    const words = new ClipboardItem({ 'text/plain': new Blob([link], { type: 'text/plain' }) });
+    await navigator.clipboard.write([picture, words]);
+    return 'copied';
+  } catch {
+    try { await navigator.clipboard.writeText(link); return 'link'; } catch { return 'failed'; }
+  }
 }
 
 // How this browser can send it: 'sheet' (the share sheet, with the picture), 'link' (the share sheet, link only)

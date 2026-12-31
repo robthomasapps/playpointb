@@ -7,7 +7,7 @@ import { Satellite } from './satellite.js';
 import { SETTINGS, WORDS } from './config.js';
 import * as rules from './rules.js';
 import { loadPlaces, loadRound, tally } from './round.js';
-import { drawCard, send, shareWay } from './share.js';
+import { drawCard, send, shareWay, copy, canCopyCard } from './share.js';
 
 const $ = (id) => document.getElementById(id);
 const reduceMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -533,7 +533,6 @@ function showResult() {
   $('get').href = SETTINGS.appStore;
   $('share').hidden = !canHaveApp;
   $('share-main').hidden = canHaveApp;
-  $('share-main-s').textContent = SETTINGS.share === 'card-and-link' ? 'A picture and a link to today’s round' : 'A picture of your score';
   $('after').classList.toggle('stack', !canHaveApp);
 
   const rows = $('rows');
@@ -558,17 +557,25 @@ function showResult() {
 function score() { return { date: round.date, roundNumber: round.number, total: total(), bands: picks.map((pick) => rules.band(pick.points)) }; }
 
 async function openShare() {
-  const mine = score(), way = shareWay(), withLink = SETTINGS.share === 'card-and-link';
+  const mine = score(), way = shareWay();
   $('scard').setAttribute('aria-label', `Point B, ${rules.dateWords(mine.date)}. ${rules.number(mine.total)} of 1,000.`);
-  $('share-link').hidden = !(withLink && way === 'sheet');
-  $('share-note').textContent = withLink
-    ? 'No place names, so it never spoils the round. A friend who taps the link sees your score and plays the same five.'
-    : 'No place names, so it never spoils the round.';
   $('share-t').textContent = way === 'sheet' ? 'Send to a chat' : way === 'link' ? 'Send the link' : 'Copy the link';
-  $('share-s').textContent = way === 'copy' ? 'To paste into a chat' : 'Opens the share sheet';
+  $('share-s').textContent = '';
+  // On a computer the card and the link go to a chat by copy and paste, and the Mac's share menu copies them badly
+  // (the card twice and no link), so the page has a Copy of its own there. A phone's share sheet has one already.
+  $('share-copy').hidden = !(way === 'sheet' && SETTINGS.share === 'card-and-link' && canCopyCard() && window.matchMedia('(hover: hover) and (pointer: fine)').matches);
+  $('share-copy').textContent = 'Copy';
   $('veil').hidden = false;
   await drawCard($('scard'), mine);
   $('share-send').focus();
+}
+
+let copiedTimer = 0;
+async function copyShare() {
+  const outcome = await copy($('scard'), score());
+  $('share-copy').textContent = outcome === 'copied' ? 'Copied' : outcome === 'link' ? 'Link copied' : 'Try again';
+  clearTimeout(copiedTimer);
+  copiedTimer = setTimeout(() => { $('share-copy').textContent = 'Copy'; }, 2400);
 }
 
 async function sendShare() {
@@ -595,6 +602,7 @@ function wire() {
   $('share-main').addEventListener('click', openShare);
   $('share-close').addEventListener('click', () => { $('veil').hidden = true; });
   $('share-send').addEventListener('click', sendShare);
+  $('share-copy').addEventListener('click', copyShare);
   $('veil').addEventListener('click', (event) => { if (event.target === $('veil')) $('veil').hidden = true; });
   document.addEventListener('keydown', (event) => { if (event.key === 'Escape') $('veil').hidden = true; });
   // The page itself is never pinched or double-tapped larger while the map is up: those belong to the map.

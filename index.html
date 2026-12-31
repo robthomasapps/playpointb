@@ -133,7 +133,7 @@
     <div class="after" id="after">
       <button class="pill" id="share" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15V4M8 7.5 12 3.5l4 4M6 11.5v7.2c0 .7.6 1.3 1.3 1.3h9.4c.7 0 1.3-.6 1.3-1.3v-7.2"/></svg>Share your score</button>
       <button class="button" id="share-main" type="button" hidden>
-        <span><span class="t">Share your score</span><span class="s" id="share-main-s">A picture and a link to today’s round</span></span>
+        <span><span class="t">Share your score</span></span>
         <span class="puck" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="#F6BF36" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg></span>
       </button>
       <p class="next-round"><span id="countdown-label">Next round in</span><b id="countdown"></b></p>
@@ -147,15 +147,13 @@
 <!-- What "Share your score" sends -->
 <div class="veil" id="veil" hidden>
   <div class="share paper" role="dialog" aria-modal="true" aria-labelledby="share-title">
-    <p class="label">Spoiler-free</p>
     <h2 id="share-title">Share your score</h2>
     <canvas class="scard" id="scard" width="1080" height="675" role="img" aria-label=""></canvas>
-    <p class="share-link" id="share-link"><span>Sent with it</span><b>A link to today’s round</b></p>
-    <p class="share-note" id="share-note">No place names, so it never spoils the round. A friend who taps the link sees your score and plays the same five.</p>
     <div class="share-actions">
       <button class="pill" id="share-close" type="button">Close</button>
+      <button class="pill" id="share-copy" type="button" hidden>Copy</button>
       <button class="button" id="share-send" type="button">
-        <span><span class="t" id="share-t">Send to a chat</span><span class="s" id="share-s" role="status">Opens the share sheet</span></span>
+        <span><span class="t" id="share-t">Send to a chat</span><span class="s" id="share-s" role="status"></span></span>
         <span class="puck" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="#F6BF36" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg></span>
       </button>
     </div>
